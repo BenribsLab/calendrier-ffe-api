@@ -431,8 +431,13 @@ def test_manuelle_liee_ffe_fusionnee(client):
     assert not any(c["id"] == m["id"] for c in d)  # pas de doublon
     detail = client.get(f"/competitions/{ffe['id']}").json()
     assert detail.get("remarque") == "Covoiturage", (ffe, detail)
-    # Non liée : affichée à part
+    # Non cochée « liée FFE » mais même compétition (date, lieu, arme, catégories) : fusionnée quand même, jamais en double
     client.put(f"/manuelles/{m['id']}", json={**saisie, "liee_ffe": False}, headers=ADMIN)
+    d = client.get("/competitions", params={"source": "ffe,manuel"}).json()["competitions"]
+    assert not any(c["id"] == m["id"] for c in d) and next(c for c in d if c["id"] == ffe["id"])["remarque"] == "Covoiturage"
+    # Autres catégories et autre nom : une autre compétition, affichée à part
+    autre = [x for x in ("M9", "M11", "M13", "M15", "M17", "M20", "SENIOR") if x not in ffe["categories"]][:1]
+    client.put(f"/manuelles/{m['id']}", json={**saisie, "titre": "Stage du club", "categories": autre, "liee_ffe": False}, headers=ADMIN)
     d = client.get("/competitions", params={"source": "ffe,manuel"}).json()["competitions"]
     assert any(c["id"] == m["id"] for c in d) and next(c for c in d if c["id"] == ffe["id"])["remarque"] is None
 
@@ -539,3 +544,11 @@ def test_distance_garder_les_competitions_sans_lieu(client):
     sans_distance = [c for c in avec["competitions"] if c["distance_km"] is None]
     assert len(sans_distance) == sans["sans_position"] and avec["count"] == sans["count"] + sans["sans_position"]
     assert all(c["distance_km"] is not None for c in sans["competitions"])
+
+
+
+def test_titres_proches():
+    from app.service import Service
+    assert Service._titres_proches("Entraînement des Jeunes 2", "EDJ 2 - Entraînement des jeunes Savigny")
+    assert Service._titres_proches("Challenge de Référence 1", "Challenge de référence 1")
+    assert not Service._titres_proches("Stage du club", "Epreuve Départemental(e) 2")

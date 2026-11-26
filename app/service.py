@@ -192,17 +192,30 @@ class Service:
         return [LienCalendrier(source=manuelles.NOM, libelle=m.document_nom or "Document", url=m.document_url)]
 
     @staticmethod
-    def _meme_que_manuelle(m: Competition, c: Competition) -> bool:
-        """Compétition FFE qui est la compétition « liée FFE » ajoutée à la main : dates qui se chevauchent, même lieu,
-        même arme (toutes si la saisie n'en précise pas), une catégorie en commun."""
-        return (
-            "ffe" in c.sources
-            and manuelles.NOM not in c.sources
-            and m.date_debut <= c.date_fin and c.date_debut <= m.date_fin
+    def _titres_proches(a: str, b: str) -> bool:
+        """« EDJ 2 Savigny » ~ « Entraînement des Jeunes 2 » : la moitié des mots significatifs en commun."""
+        def mots(t: str) -> set[str]:
+            return {m for m in re.findall(r"[a-z0-9]+", sans_accents(t or "").lower()) if len(m) > 2 or m.isdigit()}
+
+        ma, mb = mots(a), mots(b)
+        return bool(ma and mb) and len(ma & mb) >= max(1, min(len(ma), len(mb)) / 2)
+
+    @classmethod
+    def _meme_que_manuelle(cls, m: Competition, c: Competition) -> bool:
+        """Compétition d'un calendrier (FFE, CDE 91, Ligue) qui est aussi une compétition ajoutée à la main : dates qui
+        se chevauchent, même lieu, même arme (toutes si la saisie n'en précise pas), et mêmes catégories, ou au moins une
+        en commun avec un nom proche. Fusionnée même si elle n'est pas cochée « liée FFE » : jamais deux fois."""
+        if manuelles.NOM in c.sources:
+            return False
+        if not (
+            m.date_debut <= c.date_fin and c.date_debut <= m.date_fin
             and lieu_connu(c.lieu) and meme_lieu(m.lieu, c.lieu)
             and (not m.armes or bool(set(m.armes) & set(c.armes)))
-            and (not c.categories or bool(set(m.categories) & set(c.categories)))
-        )
+        ):
+            return False
+        if not c.categories or set(m.categories) == set(c.categories):
+            return True
+        return bool(set(m.categories) & set(c.categories)) and cls._titres_proches(m.titre, c.titre)
 
     @staticmethod
     def _fusionner_manuelle(c: Competition, m: Competition) -> None:
@@ -215,7 +228,7 @@ class Service:
         c.preinscription = m.preinscription
         c.delai_inscription_jours = m.delai_inscription_jours
         c.inscription_sur_place = m.inscription_sur_place
-        c.liee_ffe = True
+        c.liee_ffe = bool(m.liee_ffe) or "ffe" in c.sources
         c.id_manuel = m.id_manuel
 
     def _competitions_manuelles(self) -> list[Competition]:
@@ -311,7 +324,7 @@ class Service:
             statuts[manuelles.NOM] = SourceStatus(ok=True, fetched_at=datetime.now(timezone.utc))
             nouvelles = []
             for m in self._competitions_manuelles():
-                fiches = [c for c in competitions if m.liee_ffe and self._meme_que_manuelle(m, c)]
+                fiches = [c for c in competitions if self._meme_que_manuelle(m, c)]
                 for c in fiches:
                     self._fusionner_manuelle(c, m)
                 if not fiches:
@@ -463,7 +476,7 @@ class Service:
                 # Sans lieu, le rapprochement dépend des autres compétitions du week-end : réservé à la liste.
                 if lieu_connu(e.lieu) and self._correspondances(source, e, [c]):
                     self._fusionner(c, source, e)
-        m = next((m for m in self._competitions_manuelles() if m.liee_ffe and self._meme_que_manuelle(m, c)), None)
+        m = next((m for m in self._competitions_manuelles() if self._meme_que_manuelle(m, c)), None)
         if m:
             self._fusionner_manuelle(c, m)
         c.officielle = self.est_officielle(c)
@@ -510,6 +523,10 @@ class Service:
                 les_deux = [c for c in candidates if lieu_connu(c.lieu) and meme_lieu(lieu, c.lieu) and self._meme_titre(titre, c.titre)]
                 if len(les_deux) == 1:
                     candidates = les_deux
+            if len(candidates) > 1:  # toujours plusieurs (ex. Dames le samedi, Hommes le dimanche) : la même date de début
+                meme_jour = [c for c in candidates if c.date_debut == date_debut]
+                if len(meme_jour) == 1:
+                    candidates = meme_jour
         if len(candidates) != 1:
             return None, len(candidates)
         trouvee = candidates[0]
